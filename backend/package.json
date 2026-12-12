@@ -13,6 +13,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "seed:senders": "tsx src/scripts/seedSenders.ts",
+    "reset:dev": "tsx src/scripts/resetDev.ts",
     "reindex": "tsx src/scripts/reindexElastic.ts",
     "test": "vitest run"
   },

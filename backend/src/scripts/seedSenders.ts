@@ -7,17 +7,34 @@ async function main() {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw new Error('SEED_USER_ID was not found');
 
-  for (let index = 0; index < 3; index += 1) {
+  const existingSenders = await prisma.sender.findMany({
+    where: { userId },
+    select: { email: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  for (const sender of existingSenders) {
+    console.info(`Skipped sender ${sender.email}`);
+  }
+
+  const existingEmails = new Set(existingSenders.map((sender) => sender.email));
+  let senderCount = existingSenders.length;
+  while (senderCount < 3) {
     const account = await nodemailer.createTestAccount();
+    if (existingEmails.has(account.user)) {
+      console.info(`Skipped sender ${account.user}`);
+      continue;
+    }
     await prisma.sender.create({
       data: {
         userId,
         email: account.user,
-        name: `Ethereal sender ${index + 1}`,
+        name: `Ethereal sender ${senderCount + 1}`,
         smtpUser: account.user,
         smtpPass: account.pass,
       },
     });
+    existingEmails.add(account.user);
+    senderCount += 1;
     console.info(`Created sender ${account.user}`);
   }
 }

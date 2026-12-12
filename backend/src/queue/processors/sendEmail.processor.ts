@@ -16,6 +16,7 @@ export async function processEmailJob(job: Job<{ emailId: string }>, token?: str
   const capacity = await reserveSenderCapacity(email.senderId, email.hourlyLimit);
   if (!capacity.allowed) {
     const hourKey = new Date().toISOString().slice(0, 13);
+    console.info(`Rate-limited email job ${email.id}; deferred until ${capacity.nextAvailableAt.toISOString()}`);
     try {
       await notifyRateLimit(email.userId, email.sender.id, email.sender.email, hourKey);
     } catch (error) {
