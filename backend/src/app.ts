@@ -2,6 +2,7 @@ import express, { ErrorRequestHandler } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import session from 'express-session';
+import { RedisStore } from 'connect-redis';
 import { createBullBoard } from '@bull-board/api';
 import { ExpressAdapter } from '@bull-board/express';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
@@ -9,8 +10,10 @@ import { env } from './config/env';
 import { emailQueue } from './queue/emailQueue';
 import passport from './auth/passport';
 import apiRoutes from './routes';
+import { redis } from './config/redis';
 
 const app = express();
+if (env.NODE_ENV === 'production') app.set('trust proxy', 1);
 const boardAdapter = new ExpressAdapter();
 boardAdapter.setBasePath('/admin/queues');
 createBullBoard({ queues: [new BullMQAdapter(emailQueue)], serverAdapter: boardAdapter });
@@ -21,16 +24,35 @@ app.use(express.json({ limit: '2mb' }));
 app.use(session({
   name: 'reachinbox.sid',
   secret: env.SESSION_SECRET,
+  store: new RedisStore({ client: redis }),
   resave: false,
   saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: 'lax', secure: env.NODE_ENV === 'production', maxAge: 7 * 24 * 60 * 60 * 1000 },
+  cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: env.NODE_ENV === 'production',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  },
 }));
 app.use(passport.initialize());
 app.use(passport.session());
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 app.use('/admin/queues', (req, res, next) => {
-  if (!req.isAuthenticated?.()) {
+  const basic = req.get('authorization');
+  let authorized = false;
+  if (env.ADMIN_USER && env.ADMIN_PASS && basic?.startsWith('Basic ')) {
+    const credentials = Buffer.from(basic.slice(6), 'base64').toString();
+    const separator = credentials.indexOf(':');
+    const user = credentials.slice(0, separator);
+    const pass = credentials.slice(separator + 1);
+    authorized = separator >= 0 &&
+      user === env.ADMIN_USER &&
+      pass === env.ADMIN_PASS;
+  }
+  authorized = authorized || Boolean(req.isAuthenticated?.() && req.user);
+  if (!authorized) {
+    res.set('WWW-Authenticate', 'Basic realm="ReachInbox Queue Dashboard"');
     res.status(401).send('Authentication required');
     return;
   }

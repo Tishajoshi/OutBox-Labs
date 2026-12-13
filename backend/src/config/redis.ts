@@ -4,4 +4,5 @@ import { env } from './env';
 export const redis = new IORedis(env.REDIS_URL, {
   maxRetriesPerRequest: null,
   enableReadyCheck: false,
+  ...(env.REDIS_URL.startsWith('rediss://') ? { tls: {} } : {}),
 });

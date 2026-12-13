@@ -10,10 +10,8 @@ export type EmailItem = {
 };
 export type Sender = { id: string; email: string; name: string | null; active: boolean; maxPerHour: number | null };
 
-const baseUrl = import.meta.env.VITE_API_URL ?? 'http://localhost:4000';
-
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${baseUrl}/api${path}`, {
+  const response = await fetch(`/api${path}`, {
     ...init,
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...init?.headers },
@@ -39,5 +37,5 @@ export const api = {
     request<{ scheduled: number }>('/emails/schedule', { method: 'POST', body: JSON.stringify(data) }),
 };
 
-export const googleLoginUrl = `${baseUrl}/api/auth/google`;
-export const slackConnectUrl = `${baseUrl}/api/slack/connect`;
+export const googleLoginUrl = '/api/auth/google';
+export const slackConnectUrl = '/api/slack/connect';

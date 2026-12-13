@@ -7,7 +7,7 @@ import { reconcileScheduledEmails } from './services/scheduler.service';
 const server = app.listen(env.PORT);
 void reconcileScheduledEmails().then((count) => {
   console.info(`Reconciled ${count} scheduled email jobs`);
-  console.info(`API listening on http://localhost:${env.PORT}`);
+  console.info(`API listening on port ${env.PORT}`);
 }).catch(async (error) => {
   console.error('Could not reconcile scheduled email jobs', error);
   server.close();

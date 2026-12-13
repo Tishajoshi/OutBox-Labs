@@ -13,6 +13,7 @@ export async function completeSlackConnection(code: string, state: string) {
   const userId = await redis.getdel(`slack-oauth:${state}`);
   if (!userId) throw new Error('Slack authorization state expired or invalid');
   if (!env.SLACK_CLIENT_ID || !env.SLACK_CLIENT_SECRET) throw new Error('Slack OAuth is not configured');
+  if (!env.SLACK_REDIRECT_URI) throw new Error('Slack OAuth redirect URI is not configured');
 
   const response = await fetch('https://slack.com/api/oauth.v2.access', {
     method: 'POST',

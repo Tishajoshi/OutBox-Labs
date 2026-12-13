@@ -115,6 +115,62 @@ The backend validates its configuration at startup in `backend/src/config/env.ts
 
 An individual campaign can choose a lower hourly limit, but cannot exceed the configured hard ceiling. Slack notification support requires `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and `SLACK_REDIRECT_URI`; configure the Slack app’s redirect URL to match the latter.
 
+## Deployment
+
+### Railway backend
+
+Create a Railway service from the repository and set its root directory to `backend`. Set these variables:
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `NODE_ENV` | Yes | Set to `production` |
+| `PORT` | Railway supplies | Express listen port |
+| `FRONTEND_URL` | Yes | Exact Vercel frontend origin |
+| `SESSION_SECRET` | Yes | Long random session signing secret |
+| `DATABASE_URL` | Yes | Neon Postgres connection string |
+| `REDIS_URL` | Yes | Redis Cloud `rediss://` URL |
+| `ELASTICSEARCH_URL` | Yes | Elasticsearch endpoint |
+| `ELASTICSEARCH_API_KEY` | Optional | Elasticsearch API key |
+| `GOOGLE_CLIENT_ID` | Yes | Google OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | Yes | Google OAuth client secret |
+| `GOOGLE_CALLBACK_URL` | Yes | Public backend callback URL |
+| `ETHEREAL_HOST` | Optional | Ethereal SMTP host |
+| `ETHEREAL_PORT` | Optional | Ethereal SMTP port |
+| `ETHEREAL_USER` | Optional | Reserved Ethereal credential override |
+| `ETHEREAL_PASS` | Optional | Reserved Ethereal credential override |
+| `WORKER_CONCURRENCY` | Optional | Worker concurrency |
+| `MIN_SEND_INTERVAL_MS` | Optional | Queue-wide send spacing |
+| `MAX_EMAILS_PER_HOUR_PER_SENDER` | Optional | Per-sender hourly ceiling |
+| `SLACK_CLIENT_ID` | Optional | Slack OAuth client ID |
+| `SLACK_CLIENT_SECRET` | Optional | Slack OAuth client secret |
+| `SLACK_REDIRECT_URI` | Optional | Public backend Slack callback |
+| `SLACK_STATE_SECRET` | Optional | Slack OAuth state signing secret |
+| `ADMIN_USER` | Recommended | HTTP basic-auth dashboard user |
+| `ADMIN_PASS` | Recommended | HTTP basic-auth dashboard password |
+| `SEED_USER_ID` | Optional | User ID used only by the sender seeding script |
+
+The Railway build command is `npm install && npm run build`. The start command runs migrations, then starts the API and worker together.
+
+Google Cloud should register:
+
+```text
+https://<railway-service-domain>/api/auth/google/callback
+```
+
+Slack should register:
+
+```text
+https://<railway-service-domain>/api/slack/callback
+```
+
+Set `FRONTEND_URL` to the Vercel origin, for example `https://your-app.vercel.app`.
+
+### Vercel frontend
+
+Deploy the `frontend` directory. No frontend environment variable is required because API calls use `/api`. Replace `REPLACE_WITH_BACKEND_URL` in `frontend/vercel.json` with the Railway public backend origin, for example `https://your-app.up.railway.app`. Redeploy after setting it.
+
+The queue dashboard at `/admin/queues` accepts either a logged-in session or HTTP basic auth. Set `ADMIN_USER` and `ADMIN_PASS` on Railway for reviewer access.
+
 ## API at a glance
 
 All email and sender routes require an authenticated Google session.

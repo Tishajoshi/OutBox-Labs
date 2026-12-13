@@ -115,6 +115,10 @@ router.get('/slack/connect', requireAuth, async (req, res, next) => {
       res.status(503).json({ error: 'Slack OAuth is not configured' });
       return;
     }
+    if (!env.SLACK_REDIRECT_URI) {
+      res.status(503).json({ error: 'Slack OAuth redirect URI is not configured' });
+      return;
+    }
     const state = await createSlackState(req.user!.id);
     const params = new URLSearchParams({
       client_id: env.SLACK_CLIENT_ID,

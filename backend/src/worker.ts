@@ -11,7 +11,7 @@ void reconcileScheduledEmails().then(async (count) => {
   console.error('Could not reconcile scheduled email jobs', error);
   await prisma.$disconnect();
   redis.disconnect();
-  process.exitCode = 1;
+  process.exit(1);
 });
 
 async function shutdown() {
