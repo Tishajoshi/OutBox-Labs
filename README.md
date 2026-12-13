@@ -125,7 +125,7 @@ Create a Railway service from the repository and set its root directory to `back
 | --- | --- | --- |
 | `NODE_ENV` | Yes | Set to `production` |
 | `PORT` | Railway supplies | Express listen port |
-| `FRONTEND_URL` | Yes | Exact Vercel frontend origin |
+| `FRONTEND_URL` | Yes | Exact Vercel frontend origin, `https://<vercel-app>.vercel.app` |
 | `SESSION_SECRET` | Yes | Long random session signing secret |
 | `DATABASE_URL` | Yes | Neon Postgres connection string |
 | `REDIS_URL` | Yes | Redis Cloud `rediss://` URL |
@@ -133,7 +133,7 @@ Create a Railway service from the repository and set its root directory to `back
 | `ELASTICSEARCH_API_KEY` | Optional | Elasticsearch API key |
 | `GOOGLE_CLIENT_ID` | Yes | Google OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | Yes | Google OAuth client secret |
-| `GOOGLE_CALLBACK_URL` | Yes | Public backend callback URL |
+| `GOOGLE_CALLBACK_URL` | Yes | Vercel callback URL, `https://<vercel-app>.vercel.app/api/auth/google/callback` |
 | `ETHEREAL_HOST` | Optional | Ethereal SMTP host |
 | `ETHEREAL_PORT` | Optional | Ethereal SMTP port |
 | `ETHEREAL_USER` | Optional | Reserved Ethereal credential override |
@@ -143,24 +143,23 @@ Create a Railway service from the repository and set its root directory to `back
 | `MAX_EMAILS_PER_HOUR_PER_SENDER` | Optional | Per-sender hourly ceiling |
 | `SLACK_CLIENT_ID` | Optional | Slack OAuth client ID |
 | `SLACK_CLIENT_SECRET` | Optional | Slack OAuth client secret |
-| `SLACK_REDIRECT_URI` | Optional | Public backend Slack callback |
+| `SLACK_REDIRECT_URI` | Optional | Vercel Slack callback, `https://<vercel-app>.vercel.app/api/slack/callback` |
 | `SLACK_STATE_SECRET` | Optional | Slack OAuth state signing secret |
 | `ADMIN_USER` | Recommended | HTTP basic-auth dashboard user |
 | `ADMIN_PASS` | Recommended | HTTP basic-auth dashboard password |
-| `SEED_USER_ID` | Optional | User ID used only by the sender seeding script |
 
 The Railway build command is `npm install && npm run build`. The start command runs migrations, then starts the API and worker together.
 
 Google Cloud should register:
 
 ```text
-https://<railway-service-domain>/api/auth/google/callback
+https://<vercel-app>.vercel.app/api/auth/google/callback
 ```
 
 Slack should register:
 
 ```text
-https://<railway-service-domain>/api/slack/callback
+https://<vercel-app>.vercel.app/api/slack/callback
 ```
 
 Set `FRONTEND_URL` to the Vercel origin, for example `https://your-app.vercel.app`.
