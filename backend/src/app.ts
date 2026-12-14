@@ -2,7 +2,7 @@ import express, { ErrorRequestHandler } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import session from 'express-session';
-import { RedisStore } from 'connect-redis';
+import connectRedis from 'connect-redis';
 import { createBullBoard } from '@bull-board/api';
 import { ExpressAdapter } from '@bull-board/express';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
@@ -13,6 +13,7 @@ import apiRoutes from './routes';
 import { redis } from './config/redis';
 
 const app = express();
+const RedisStore = connectRedis(session);
 if (env.NODE_ENV === 'production') app.set('trust proxy', 1);
 const boardAdapter = new ExpressAdapter();
 boardAdapter.setBasePath('/admin/queues');
