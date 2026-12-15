@@ -4,10 +4,17 @@ import { prisma } from './config/db';
 import { redis } from './config/redis';
 import { reconcileScheduledEmails } from './services/scheduler.service';
 
-const server = app.listen(env.PORT);
+const PORT = Number(process.env.PORT ?? env.PORT);
+const server = app.listen(PORT, '0.0.0.0');
+server.on('listening', () => {
+  console.info(`API listening on 0.0.0.0:${PORT}`);
+});
+server.on('error', (error) => {
+  console.error('Could not start API server', error);
+  process.exit(1);
+});
 void reconcileScheduledEmails().then((count) => {
   console.info(`Reconciled ${count} scheduled email jobs`);
-  console.info(`API listening on port ${env.PORT}`);
 }).catch(async (error) => {
   console.error('Could not reconcile scheduled email jobs', error);
   server.close();
