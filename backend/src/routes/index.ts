@@ -10,6 +10,10 @@ import { searchEmails } from '../services/search.service';
 import { completeSlackConnection, createSlackState, disconnectSlack } from '../services/slack.service';
 
 const router = Router();
+const frontendUrl = env.FRONTEND_URL
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .find(Boolean) ?? '';
 
 const scheduleSchema = z.object({
   subject: z.string().trim().min(1).max(500),
@@ -35,10 +39,10 @@ router.get('/auth/google', (req, res, next: NextFunction) => {
 router.get('/auth/google/callback', (req, res, next: NextFunction) => {
   import('../auth/passport').then(({ default: passport }) =>
     passport.authenticate('google', {
-      failureRedirect: `${env.FRONTEND_URL}/?error=google-auth`,
+      failureRedirect: `${frontendUrl}/?error=google-auth`,
     })(req, res, next)
   );
-}, (_req, res) => res.redirect(env.FRONTEND_URL));
+}, (_req, res) => res.redirect(frontendUrl));
 
 router.get('/auth/me', (req, res) => {
   res.json({ user: req.user ?? null });
@@ -165,7 +169,7 @@ router.get('/slack/callback', async (req, res, next: NextFunction) => {
     }
 
     await completeSlackConnection(req.query.code, req.query.state);
-    res.redirect(`${env.FRONTEND_URL}/?slack=connected`);
+    res.redirect(`${frontendUrl}/?slack=connected`);
   } catch (error) {
     next(error);
   }

@@ -4,7 +4,7 @@ import { z } from 'zod';
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
-  FRONTEND_URL: z.string().url(),
+  FRONTEND_URL: z.string().min(1),
   SESSION_SECRET: z.string().min(16).default('local-development-session-secret'),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1),
