@@ -43,9 +43,16 @@ export async function processEmailJob(job: Job<{ emailId: string }>, token?: str
     });
     await indexEmail(sent);
   } catch (error) {
+    const message = error instanceof Error ? error.message : 'SMTP delivery failed';
+    console.error(`Email ${email.id} failed`, {
+      emailId: email.id,
+      recipient: email.recipient,
+      error: message,
+      cause: error,
+    });
     const failed = await prisma.email.update({
       where: { id: email.id },
-      data: { status: 'FAILED', error: error instanceof Error ? error.message : 'SMTP delivery failed' },
+      data: { status: 'FAILED', error: message },
     });
     await indexEmail(failed);
     throw error;
