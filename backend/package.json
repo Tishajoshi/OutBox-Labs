@@ -25,6 +25,14 @@
     "@bull-board/express": "^6.9.4",
     "@elastic/elasticsearch": "^8.17.0",
     "@prisma/client": "^6.4.1",
+    "@types/connect-redis": "^0.0.20",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/express-session": "^1.18.1",
+    "@types/node": "^22.13.4",
+    "@types/nodemailer": "^6.4.17",
+    "@types/passport": "^1.0.17",
+    "@types/passport-google-oauth20": "^2.0.16",
     "bullmq": "^5.41.9",
     "concurrently": "^10.1.0",
     "connect-redis": "6.1.3",
@@ -38,20 +46,12 @@
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
     "pg": "^8.13.3",
+    "typescript": "^5.7.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/connect-redis": "^0.0.20",
-    "@types/cors": "^2.8.17",
-    "@types/express": "^5.0.0",
-    "@types/express-session": "^1.18.1",
-    "@types/node": "^22.13.4",
-    "@types/nodemailer": "^6.4.17",
-    "@types/passport": "^1.0.17",
-    "@types/passport-google-oauth20": "^2.0.16",
     "prisma": "^6.4.1",
     "tsx": "^4.19.3",
-    "typescript": "^5.7.3",
     "vitest": "^5.1.2"
   }
 }
