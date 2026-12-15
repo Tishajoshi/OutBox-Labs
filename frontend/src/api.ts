@@ -11,22 +11,33 @@ export type EmailItem = {
 export type Sender = { id: string; email: string; name: string | null; active: boolean; maxPerHour: number | null };
 
 const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
-const apiBaseUrl = (configuredApiUrl || (import.meta.env.DEV ? 'http://localhost:4000' : ''))
-  .replace(/\/+$/, '')
-  .replace(/\/api$/, '');
 
 function apiUrl(path: string): string {
+  const apiBaseUrl = (configuredApiUrl || (import.meta.env.DEV ? 'http://localhost:4000' : ''))
+    .replace(/\/+$/, '')
+    .replace(/\/api$/, '');
+  if (!apiBaseUrl) {
+    throw new Error('VITE_API_URL is not configured');
+  }
   return `${apiBaseUrl}/api${path.startsWith('/') ? path : `/${path}`}`;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(apiUrl(path), {
-    ...init,
-    credentials: 'include',
-    headers: { 'content-type': 'application/json', ...init?.headers },
-  });
+  const url = apiUrl(path);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers: { 'content-type': 'application/json', ...init?.headers },
+    });
+  } catch (error) {
+    console.error('Scheduler API fetch failed', { url, error });
+    throw error;
+  }
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { error?: string } | null;
+    console.error('Scheduler API request returned an error', { url, status: response.status, data });
     throw new Error(data?.error ?? `Request failed (${response.status})`);
   }
   if (response.status === 204) return undefined as T;

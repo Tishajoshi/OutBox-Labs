@@ -29,7 +29,10 @@ function App() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    api.me().then(({ user: currentUser }) => setUser(currentUser)).catch(() => setError('Could not connect to the scheduler API. Check that the backend is running.')).finally(() => setAuthLoading(false));
+    api.me().then(({ user: currentUser }) => setUser(currentUser)).catch((caughtError) => {
+      console.error('Scheduler API /auth/me failed', caughtError);
+      setError('Could not connect to the scheduler API. Check that the backend is running.');
+    }).finally(() => setAuthLoading(false));
   }, []);
 
   async function loadDashboard() {
