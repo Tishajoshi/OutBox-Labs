@@ -13,12 +13,13 @@ export type Sender = { id: string; email: string; name: string | null; active: b
 const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
 
 function apiUrl(path: string): string {
-  const apiBaseUrl = (configuredApiUrl || (import.meta.env.DEV ? 'http://localhost:4000' : ''))
+  if (!import.meta.env.DEV) {
+    return `/api${path.startsWith('/') ? path : `/${path}`}`;
+  }
+
+  const apiBaseUrl = (configuredApiUrl || 'http://localhost:4000')
     .replace(/\/+$/, '')
     .replace(/\/api$/, '');
-  if (!apiBaseUrl) {
-    throw new Error('VITE_API_URL is not configured');
-  }
   return `${apiBaseUrl}/api${path.startsWith('/') ? path : `/${path}`}`;
 }
 
