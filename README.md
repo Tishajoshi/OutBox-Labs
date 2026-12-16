@@ -1,233 +1,483 @@
-# ReachInbox
+<div align="center">
+
+# ✉️ ReachInbox
 
 ### A calmer way to schedule outbound email.
 
-ReachInbox is a full-stack email scheduling workspace. Compose a message once, add a list of recipients, and let a persistent queue take care of delivery timing, sender rotation, and hourly limits. A React dashboard keeps scheduled and sent mail easy to find, while the API and worker run independently.
+Compose a campaign once. Validate recipients, choose a start time and pace, then let a persistent queue handle delivery and status tracking.
 
-> **Built for local development and safe email-flow testing.** Messages use Ethereal test accounts, so they are captured for preview instead of being delivered to real inboxes.
+<br />
 
-## What’s inside
+**React + TypeScript** · **Express + Node.js** · **PostgreSQL + Prisma** · **BullMQ + Redis**
 
-- **A focused mailbox dashboard** for scheduling, searching, and reviewing email records.
-- **Google sign-in** with a per-user workspace for sender accounts and campaigns.
-- **Bulk scheduling** with recipient validation, de-duplication, staggered send times, and round-robin sender selection.
-- **A durable delivery queue** backed by BullMQ and Redis, with PostgreSQL as the source of truth.
-- **Rate protection** with queue-wide send spacing and an atomic, per-sender hourly cap. Jobs over the cap are deferred to the next UTC hour rather than discarded.
-- **Search that keeps working**: Elasticsearch powers email search, with a PostgreSQL fallback if the search index is unavailable.
-- **Optional Slack alerts** when a sender first reaches its hourly cap.
-- **A queue dashboard** for inspecting BullMQ jobs.
+</div>
 
-## How a scheduled message moves
+---
 
-1. The dashboard submits a campaign to the API.
-2. The API validates and de-duplicates recipients, assigns senders, and records each message in PostgreSQL.
-3. BullMQ stores one delayed job per message in Redis. On API or worker startup, scheduled database rows are reconciled back into the queue.
-4. The worker reserves hourly sender capacity, observes the queue-wide send interval, and sends through Ethereal SMTP.
-5. Delivery status is saved in PostgreSQL and indexed for search. Ethereal provides a preview link in the worker log.
+## At a glance
 
-## Get running locally
+ReachInbox is a full-stack email scheduling application with a mailbox dashboard, authenticated API, persistent schedule, and background worker.
+
+| Capability | What it does |
+| --- | --- |
+| Campaign scheduling | Imports recipients from CSV or text, removes duplicates, and schedules up to 10,000 addresses per request. |
+| Sender assignment | Assigns active senders round-robin across each campaign. |
+| Durable scheduling | Stores email records in PostgreSQL and enqueues one delayed BullMQ job per email in Redis. |
+| Delivery pacing | Enforces queue-wide spacing and an atomic per-sender hourly cap. Rate-limited jobs are delayed to the next UTC hour. |
+| Production delivery | Sends via Brevo's HTTPS API when `NODE_ENV=production`; it does not use SMTP in production. |
+| Local delivery testing | Uses Ethereal test accounts in development. Messages are previews, not real inbox delivery. |
+| Search | Indexes email records in Elasticsearch. PostgreSQL remains authoritative and search falls back to it when Elasticsearch is unavailable. |
+| Integrations | Google OAuth for sign-in and optional Slack incoming-webhook alerts for hourly limits. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Browser["Browser<br/>React + Vite + TypeScript"]
+    Vercel["Vercel<br/>SPA hosting + /api rewrite"]
+    API["Express API<br/>Railway"]
+    Worker["BullMQ worker<br/>Railway process"]
+    PG[("PostgreSQL<br/>Prisma / source of truth")]
+    Redis[("Redis<br/>BullMQ + sessions + rate limits")]
+    ES[("Elasticsearch<br/>search index")]
+    Google["Google OAuth"]
+    Brevo["Brevo HTTPS API<br/>production delivery"]
+    Ethereal["Ethereal SMTP<br/>development previews"]
+    Slack["Slack webhook<br/>optional alerts"]
+
+    Browser -->|"HTTPS / same-origin API"| Vercel
+    Vercel -->|"/api/* proxy"| API
+    API <-->|"session store"| Redis
+    API <-->|"users, senders, emails"| PG
+    API -->|"delayed jobs"| Redis
+    Redis -->|"scheduled-emails queue"| Worker
+    Worker <-->|"load / update email status"| PG
+    Worker -->|"index status and content"| ES
+    API -->|"search"| ES
+    API -->|"fallback search"| PG
+    API <-->|"sign-in / callback"| Google
+    Worker -->|"NODE_ENV=production"| Brevo
+    Worker -->|"NODE_ENV=development"| Ethereal
+    Worker -->|"hourly-cap alert (optional)"| Slack
+```
+
+### What happens when a campaign is scheduled
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as React dashboard
+    participant API as Express API
+    participant DB as PostgreSQL
+    participant Q as Redis / BullMQ
+    participant Worker as Email worker
+    participant Provider as Brevo or Ethereal
+    participant Search as Elasticsearch
+
+    User->>UI: Compose and submit campaign
+    UI->>API: POST /api/emails/schedule
+    API->>API: Validate fields; normalize and deduplicate recipients
+    API->>DB: Create SCHEDULED email rows in batches
+    API->>Q: Add one delayed job per email
+    API-->>UI: 202 Accepted + scheduled count
+    API->>Search: Best-effort indexing
+
+    Q->>Worker: Due email job
+    Worker->>DB: Load email and sender
+    Worker->>Q: Atomically reserve hourly sender capacity
+    alt Hourly cap reached
+        Worker->>DB: Move scheduledAt to next UTC hour
+        Worker->>Q: Delay job until next UTC hour
+    else Capacity available
+        Worker->>DB: Claim SCHEDULED → SENDING
+        Worker->>Provider: Send message
+        alt Provider accepts message
+            Worker->>DB: Set SENT, sentAt; clear error
+        else Provider returns an error
+            Worker->>DB: Set FAILED and save error
+        end
+        Worker->>Search: Best-effort status indexing
+    end
+```
+
+PostgreSQL is the source of truth. Both the API and worker reconcile `SCHEDULED` database rows into Redis at startup, so a queue interruption does not permanently lose scheduled work. Search indexing errors are logged and do not make a successful database operation fail.
+
+### Email status lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> SCHEDULED: Campaign saved
+    SCHEDULED --> SCHEDULED: Hourly limit reached / defer
+    SCHEDULED --> SENDING: Worker claims job
+    SENDING --> SENT: Provider accepts message
+    SENDING --> FAILED: Delivery throws an error
+```
+
+`SENT` means the configured provider accepted the request; it does not guarantee inbox placement. In production, provider errors are stored in `Email.error`. BullMQ is configured for one attempt per job (`attempts: 1`); failed emails are not automatically retried.
+
+### Data model
+
+```mermaid
+erDiagram
+    USER ||--o{ SENDER : owns
+    USER ||--o{ EMAIL : schedules
+    SENDER ||--o{ EMAIL : sends
+
+    USER {
+        string id PK
+        string googleId UK
+        string email UK
+        string name
+        string slackWebhookUrl
+        datetime createdAt
+    }
+    SENDER {
+        string id PK
+        string userId FK
+        string email
+        boolean active
+        int maxPerHour
+        string smtpUser
+        string smtpPass
+    }
+    EMAIL {
+        string id PK
+        string userId FK
+        string senderId FK
+        string recipient
+        string subject
+        text body
+        datetime scheduledAt
+        datetime sentAt
+        EmailStatus status
+        text error
+        int hourlyLimit
+    }
+```
+
+## Repository map
+
+```text
+.
+├── README.md
+├── .gitignore                      # Excludes local secrets, dependencies, and build output
+├── docker-compose.yml             # Local PostgreSQL, Redis, Elasticsearch
+├── railway.json                   # Railway config when service root is repository root
+├── package-lock.json               # Empty root lockfile; dependencies are per project
+├── backend/
+│   ├── .env.example               # Backend configuration template
+│   ├── railway.json               # Alternative Railway config with backend as service root
+│   ├── package.json               # API, worker, Prisma, build and test scripts
+│   ├── package-lock.json          # Locked backend dependencies
+│   ├── tsconfig.json              # Backend TypeScript compiler settings
+│   ├── prisma/
+│   │   ├── schema.prisma          # User, Sender, Email models and statuses
+│   │   └── migrations/            # Versioned PostgreSQL schema migrations
+│   ├── tests/
+│   │   └── rateLimiter.test.ts    # UTC hour-window tests
+│   └── src/
+│       ├── app.ts                 # Express middleware, sessions, health, queue UI
+│       ├── server.ts              # HTTP server and API-side queue reconciliation
+│       ├── worker.ts              # Worker process and worker-side reconciliation
+│       ├── startAll.ts            # Runs migrations and starts API + worker
+│       ├── auth/
+│       │   └── passport.ts        # Google OAuth and session serialization
+│       ├── config/
+│       │   ├── db.ts              # Prisma client
+│       │   ├── elastic.ts         # Elasticsearch client and index name
+│       │   ├── env.ts             # Runtime environment validation
+│       │   └── redis.ts           # Redis connection
+│       ├── middlewares/
+│       │   └── auth.middleware.ts # Authenticated-route guard
+│       ├── queue/
+│       │   ├── emailQueue.ts      # BullMQ queue and job defaults
+│       │   ├── emailWorker.ts     # Worker concurrency and pacing
+│       │   └── processors/
+│       │       └── sendEmail.processor.ts # Per-email delivery lifecycle
+│       ├── routes/
+│       │   └── index.ts           # Auth, email, sender, and Slack endpoints
+│       ├── scripts/
+│       │   ├── reindexElastic.ts  # Rebuild search index from PostgreSQL
+│       │   └── seedSenders.ts     # Create local test senders for a user
+│       ├── services/
+│       │   ├── mailer.service.ts  # Brevo production / Ethereal development
+│       │   ├── rateLimiter.service.ts # Atomic Redis hourly cap
+│       │   ├── scheduler.service.ts  # Persistence, sender selection, queueing
+│       │   ├── search.service.ts # Elasticsearch indexing and DB fallback
+│       │   └── slack.service.ts  # Slack OAuth and hourly-limit alerts
+│       ├── types/
+│       │   └── express.d.ts       # Express session user type
+│       └── utils/
+│           └── time.ts            # UTC hourly-window calculation
+└── frontend/
+    ├── .env.example               # Optional local API URL
+    ├── index.html                 # Vite HTML entry
+    ├── package.json               # React/Vite build scripts
+    ├── package-lock.json          # Locked frontend dependencies
+    ├── vercel.json                # SPA fallback and backend API rewrite
+    ├── vite.config.ts             # Local dev server and API proxy
+    ├── tsconfig.json              # Frontend TypeScript settings
+    └── src/
+        ├── App.tsx                # Dashboard, login, campaign composer
+        ├── api.ts                 # Typed API client and URL selection
+        ├── main.tsx               # React entry point
+        ├── styles.css             # Application styling
+        └── vite-env.d.ts          # Vite environment type declarations
+```
+
+## Run locally
 
 ### Prerequisites
 
-- Node.js 22.12+ (or 24+) and npm
-- Docker Desktop with Docker Compose
-- Google OAuth credentials for dashboard sign-in
-- A Slack app only if you want rate-limit notifications
+- Node.js 20+ and npm
+- Docker with Docker Compose
+- Google OAuth credentials to sign in
+- A Slack app only if you want Slack rate-limit alerts
 
-### 1. Start the supporting services
+### 1. Start the local dependencies
 
-From the project root:
+From the repository root:
 
-```powershell
+```sh
 docker compose up -d
 ```
 
-Compose starts PostgreSQL, Redis, and Elasticsearch. Their data lives in named Docker volumes, so it remains available across container restarts.
+This starts PostgreSQL, Redis, and Elasticsearch using the ports and credentials in [`docker-compose.yml`](./docker-compose.yml). These containers are intended for local development; Elasticsearch security is disabled in this Compose configuration.
 
-### 2. Configure and start the API
+### 2. Configure the backend
 
-In a terminal:
+Copy [`backend/.env.example`](./backend/.env.example) to `backend/.env`, then set the required local values:
 
-```powershell
-Copy-Item backend/.env.example backend/.env
-Set-Location backend
-npm install
-npx prisma generate
-npx prisma migrate dev --name init
-npm run dev
+```dotenv
+NODE_ENV=development
+PORT=4000
+FRONTEND_URL=http://localhost:5173
+SESSION_SECRET=replace-with-a-random-string-of-at-least-16-characters
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/reachinbox?schema=public
+REDIS_URL=redis://localhost:6379
+ELASTICSEARCH_URL=http://localhost:9200
+GOOGLE_CALLBACK_URL=http://localhost:4000/api/auth/google/callback
+GOOGLE_CLIENT_ID=your-google-oauth-client-id
+GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
 ```
 
-Before signing in, edit `backend/.env` and add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Set `SESSION_SECRET` to a long, random value. The local callback URL for the Google OAuth web client must be:
+Create a Google OAuth web client and add this authorized redirect URI:
 
 ```text
 http://localhost:4000/api/auth/google/callback
 ```
 
-The database, Redis, and Elasticsearch defaults match the supplied Compose stack. Slack is optional; its OAuth setup is described below.
+Install dependencies, apply the existing Prisma migrations, and start the API:
 
-### 3. Start the queue worker
-
-Open another terminal in the project root:
-
-```powershell
-Set-Location backend
-npm run dev:worker
-```
-
-Keep the API and worker running in separate terminals. The API accepts requests; the worker processes scheduled jobs.
-
-### 4. Start the dashboard
-
-Open a third terminal:
-
-```powershell
-Copy-Item frontend/.env.example frontend/.env
-Set-Location frontend
-npm install
+```sh
+cd backend
+npm ci
+npm run prisma:generate
+npm run prisma:migrate
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173), sign in with Google, add an Ethereal sender, and compose a message. Ethereal messages are test deliveries: inspect the preview URL printed by the worker rather than expecting mail in a real inbox.
+### 3. Start the worker
 
-## Local service addresses
+In another terminal:
 
-| Service | Address | Purpose |
+```sh
+cd backend
+npm run dev:worker
+```
+
+The API and worker are separate processes in local development. Keep both running to schedule and process emails.
+
+### 4. Start the dashboard
+
+In a third terminal:
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [http://localhost:5173](http://localhost:5173), sign in with Google, add a sender, and compose a campaign. The Vite dev server proxies `/api` to `http://localhost:4000`; set `VITE_API_URL` in `frontend/.env` only if your local API uses another origin.
+
+In development, the sender endpoint creates an Ethereal test account and mail is sent through Ethereal SMTP. Inspect the preview URL printed by the backend worker; these messages are not delivered to real recipients.
+
+## Configuration reference
+
+The backend validates the settings in [`backend/src/config/env.ts`](./backend/src/config/env.ts) at startup. `EMAIL_API_KEY` and `EMAIL_FROM` are read directly by the mailer/sender service and are required for production delivery.
+
+| Variable | Required | Default / usage |
+| --- | :---: | --- |
+| `NODE_ENV` | No | `development`; set to `production` on Railway to select Brevo delivery and secure cookies. |
+| `PORT` | No | `4000`; Railway may provide its own port. |
+| `FRONTEND_URL` | Yes | Frontend origin(s), comma-separated if needed. The first non-empty origin is used for OAuth redirects. |
+| `SESSION_SECRET` | No* | Local fallback exists; use a long random secret in production. |
+| `DATABASE_URL` | Yes | PostgreSQL connection string used by Prisma. |
+| `REDIS_URL` | Yes | Redis URL for sessions, BullMQ, and rate-limit counters. Supports `rediss://`. |
+| `ELASTICSEARCH_URL` | Yes | Elasticsearch endpoint. PostgreSQL fallback is used if search is unavailable. |
+| `ELASTICSEARCH_API_KEY` | No | Optional Elasticsearch API-key authentication. |
+| `GOOGLE_CLIENT_ID` | For sign-in | Google OAuth client ID. |
+| `GOOGLE_CLIENT_SECRET` | For sign-in | Google OAuth client secret. |
+| `GOOGLE_CALLBACK_URL` | Yes | OAuth callback URL, e.g. `http://localhost:4000/api/auth/google/callback`. |
+| `EMAIL_API_KEY` | Production | Brevo API key; required by the production mailer. |
+| `EMAIL_FROM` | Production | Verified sender email used by Brevo and as the production sender record. |
+| `ETHEREAL_HOST` | No | `smtp.ethereal.email`; development-only SMTP host. |
+| `ETHEREAL_PORT` | No | `587`; development-only SMTP port. |
+| `WORKER_CONCURRENCY` | No | `5`; maximum BullMQ worker concurrency. |
+| `MIN_SEND_INTERVAL_MS` | No | `2000`; minimum queue-wide spacing between sends. |
+| `MAX_EMAILS_PER_HOUR_PER_SENDER` | No | `200`; hard ceiling for an individual sender's hourly limit. |
+| `SLACK_CLIENT_ID` | Optional | Slack OAuth app client ID. |
+| `SLACK_CLIENT_SECRET` | Optional | Slack OAuth app secret. |
+| `SLACK_REDIRECT_URI` | Optional | Slack callback, e.g. `https://<frontend-host>/api/slack/callback`. |
+| `SLACK_STATE_SECRET` | No | Secret used to sign Slack OAuth state. |
+| `ADMIN_USER` / `ADMIN_PASS` | Optional | Enables Basic Auth for the queue dashboard; signed-in sessions are also accepted. |
+| `SEED_USER_ID` | Script only | Existing user ID used by `npm run seed:senders`. |
+
+\* `SESSION_SECRET` and `SLACK_STATE_SECRET` have development defaults in code; always replace them with strong, unique secrets in production. `ETHEREAL_USER` and `ETHEREAL_PASS` are present in the environment schema for compatibility, but the development sender flow creates and stores per-sender Ethereal credentials.
+
+### Delivery provider selection
+
+| Runtime | Provider | Sender identity |
 | --- | --- | --- |
-| Dashboard | `http://localhost:5173` | React + Vite web app |
-| API | `http://localhost:4000` | Express API and OAuth callbacks |
-| Health check | `http://localhost:4000/health` | API readiness |
-| Queue dashboard | `http://localhost:4000/admin/queues` | BullMQ job inspection after sign-in |
-| PostgreSQL | `localhost:5432` | Persistent application data |
-| Redis | `localhost:6379` | Queue and rate-limit state |
-| Elasticsearch | `http://localhost:9200` | Email search index |
+| `NODE_ENV=development` | Ethereal SMTP | A generated Ethereal test account |
+| `NODE_ENV=production` | Brevo HTTPS API (`POST /v3/smtp/email`) | `EMAIL_FROM` |
+| `NODE_ENV=test` | Sending is not configured | The mailer rejects delivery rather than using SMTP |
 
-## Configuration
+Production does not require open SMTP egress. If Brevo returns a non-success response, the mailer throws; the worker marks the email `FAILED` and stores the provider error in `Email.error`.
 
-The backend validates its configuration at startup in `backend/src/config/env.ts`. See [`backend/.env.example`](backend/.env.example) and [`frontend/.env.example`](frontend/.env.example) for the complete variable lists.
+## API reference
 
-| Setting | Default | What it controls |
+The API is mounted at `/api`. Email and sender routes require an authenticated Google session.
+
+| Method | Path | Purpose |
 | --- | --- | --- |
-| `WORKER_CONCURRENCY` | `5` | Number of queue jobs processed concurrently |
-| `MIN_SEND_INTERVAL_MS` | `2000` | Minimum spacing between sends across the queue |
-| `MAX_EMAILS_PER_HOUR_PER_SENDER` | `200` | Hard hourly ceiling for each sender |
-| `ELASTICSEARCH_URL` | `http://localhost:9200` | Elasticsearch endpoint |
-| `ETHEREAL_HOST` / `ETHEREAL_PORT` | `smtp.ethereal.email` / `587` | Test SMTP endpoint |
+| `GET` | `/health` | Unauthenticated service health endpoint. |
+| `GET` | `/api/auth/google` | Start Google OAuth sign-in. |
+| `GET` | `/api/auth/google/callback` | Complete sign-in and return to the frontend. |
+| `GET` | `/api/auth/me` | Return the current session user, or `null`. |
+| `POST` | `/api/auth/logout` | Destroy the current session. |
+| `GET` | `/api/emails?status=scheduled` | List scheduled email records (up to 500). |
+| `GET` | `/api/emails?status=sent` | List sent and failed records (up to 500). |
+| `POST` | `/api/emails/schedule` | Validate a campaign, persist email rows, and enqueue jobs. Returns `202`. |
+| `GET` | `/api/emails/search?q=...&status=...` | Search email content and filter by scheduled/sent view. |
+| `GET` | `/api/senders` | List the current user's sender records. |
+| `POST` | `/api/senders/ethereal` | Add or return a sender. Uses `EMAIL_FROM` in production and Ethereal in development. |
+| `GET` | `/api/slack/connect` | Start optional Slack incoming-webhook OAuth. |
+| `GET` | `/api/slack/callback` | Complete Slack OAuth. |
+| `GET` | `/api/slack/status` | Check whether Slack alerts are connected. |
+| `DELETE` | `/api/slack` | Disconnect Slack alerts. |
+| `GET` | `/admin/queues` | Bull Board queue inspection; requires a signed-in session or configured Basic Auth. |
 
-An individual campaign can choose a lower hourly limit, but cannot exceed the configured hard ceiling. Slack notification support requires `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and `SLACK_REDIRECT_URI`; configure the Slack app’s redirect URL to match the latter.
+### Schedule request
+
+```json
+{
+  "subject": "A useful update",
+  "body": "Hello there...",
+  "recipients": ["person@example.com"],
+  "startAt": "2030-01-01T10:00:00.000Z",
+  "delayBetweenMs": 2000,
+  "hourlyLimit": 100
+}
+```
+
+`startAt` must be in the future. The API accepts 1–10,000 valid email addresses, normalizes them to lowercase, and removes duplicates. `delayBetweenMs` must be at least `MIN_SEND_INTERVAL_MS`; `hourlyLimit` cannot exceed `MAX_EMAILS_PER_HOUR_PER_SENDER`.
+
+## Scheduling and reliability details
+
+- Email rows are written to PostgreSQL in batches of 500 before jobs are added to Redis.
+- Each BullMQ job uses its email row ID as a stable job ID. Queue jobs are removed after completion, while failed jobs remain available for inspection.
+- If adding jobs fails, the affected scheduled database records are marked `FAILED` with `Queue insertion failed`.
+- API and worker startup both reconcile database rows still marked `SCHEDULED` into the queue.
+- The worker reserves per-sender hourly capacity with a Redis Lua script and UTC-hour keys. A denied job remains scheduled and is deferred to the next UTC-hour boundary.
+- Optional Slack notification is sent once per sender and UTC hour when the cap is first reached.
+- Elasticsearch is a derived index. Indexing errors are logged without replacing or corrupting PostgreSQL records; search falls back to a database query.
+- BullMQ is configured with one attempt. A failed provider send is persisted as `FAILED`; automatic provider retries are not enabled.
 
 ## Deployment
 
 ### Railway backend
 
-Create a Railway service from the repository and set its root directory to `backend`. Set these variables:
+The repository root [`railway.json`](./railway.json) is configured for a Railway service rooted at the repository root. It builds `backend/` and starts `start:all`. If you instead set Railway's service root directory to `backend/`, use [`backend/railway.json`](./backend/railway.json).
 
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `NODE_ENV` | Yes | Set to `production` |
-| `PORT` | Railway supplies | Express listen port |
-| `FRONTEND_URL` | Yes | Exact Vercel frontend origin, `https://<vercel-app>.vercel.app` |
-| `SESSION_SECRET` | Yes | Long random session signing secret |
-| `DATABASE_URL` | Yes | Neon Postgres connection string |
-| `REDIS_URL` | Yes | Redis Cloud `rediss://` URL |
-| `ELASTICSEARCH_URL` | Yes | Elasticsearch endpoint |
-| `ELASTICSEARCH_API_KEY` | Optional | Elasticsearch API key |
-| `GOOGLE_CLIENT_ID` | Yes | Google OAuth client ID |
-| `GOOGLE_CLIENT_SECRET` | Yes | Google OAuth client secret |
-| `GOOGLE_CALLBACK_URL` | Yes | Vercel callback URL, `https://<vercel-app>.vercel.app/api/auth/google/callback` |
-| `ETHEREAL_HOST` | Optional | Ethereal SMTP host |
-| `ETHEREAL_PORT` | Optional | Ethereal SMTP port |
-| `ETHEREAL_USER` | Optional | Reserved Ethereal credential override |
-| `ETHEREAL_PASS` | Optional | Reserved Ethereal credential override |
-| `WORKER_CONCURRENCY` | Optional | Worker concurrency |
-| `MIN_SEND_INTERVAL_MS` | Optional | Queue-wide send spacing |
-| `MAX_EMAILS_PER_HOUR_PER_SENDER` | Optional | Per-sender hourly ceiling |
-| `SLACK_CLIENT_ID` | Optional | Slack OAuth client ID |
-| `SLACK_CLIENT_SECRET` | Optional | Slack OAuth client secret |
-| `SLACK_REDIRECT_URI` | Optional | Vercel Slack callback, `https://<vercel-app>.vercel.app/api/slack/callback` |
-| `SLACK_STATE_SECRET` | Optional | Slack OAuth state signing secret |
-| `ADMIN_USER` | Recommended | HTTP basic-auth dashboard user |
-| `ADMIN_PASS` | Recommended | HTTP basic-auth dashboard password |
+`start:all` applies committed Prisma migrations, then starts the HTTP API and worker. Configure these production variables in Railway:
 
-The Railway build command is `npm install && npm run build`. The start command runs migrations, then starts the API and worker together.
+- `NODE_ENV=production`
+- `FRONTEND_URL=https://<your-vercel-host>`
+- `SESSION_SECRET=<long-random-secret>`
+- `DATABASE_URL=<managed-postgresql-url>`
+- `REDIS_URL=<managed-redis-url>`
+- `ELASTICSEARCH_URL=<elasticsearch-url>` (and `ELASTICSEARCH_API_KEY` if required)
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+- `GOOGLE_CALLBACK_URL=https://<your-vercel-host>/api/auth/google/callback`
+- `EMAIL_API_KEY`, `EMAIL_FROM` (Brevo production sending)
 
-Google Cloud should register:
+Set `ADMIN_USER` and `ADMIN_PASS` if Basic Auth access to `/admin/queues` is desired. Add Slack OAuth settings only if enabling Slack notifications. Never commit `.env` files or provider credentials.
 
-```text
-https://<vercel-app>.vercel.app/api/auth/google/callback
-```
-
-Slack should register:
-
-```text
-https://<vercel-app>.vercel.app/api/slack/callback
-```
-
-Set `FRONTEND_URL` to the Vercel origin, for example `https://your-app.vercel.app`.
+In Google Cloud, register the callback URL above. In Brevo, configure/verify the sender address used for `EMAIL_FROM`. Railway must run a deployment built from the intended Git revision; changing code in the workspace alone does not update the live service.
 
 ### Vercel frontend
 
-Deploy the `frontend` directory. No frontend environment variable is required because API calls use `/api`. Replace `REPLACE_WITH_BACKEND_URL` in `frontend/vercel.json` with the Railway public backend origin, for example `https://your-app.up.railway.app`. Redeploy after setting it.
+Deploy [`frontend/`](./frontend/) as the frontend project. [`frontend/vercel.json`](./frontend/vercel.json) serves the SPA and rewrites `/api/*` to the Railway backend. Update that rewrite destination if the Railway public URL changes. In production, the frontend uses same-origin `/api` requests; `VITE_API_URL` is only used for local development.
 
-The queue dashboard at `/admin/queues` accepts either a logged-in session or HTTP basic auth. Set `ADMIN_USER` and `ADMIN_PASS` on Railway for reviewer access.
+## Commands
 
-## API at a glance
+Run backend commands from `backend/`:
 
-All email and sender routes require an authenticated Google session.
+| Command | Purpose |
+| --- | --- |
+| `npm ci` | Install the locked backend dependencies. |
+| `npm run dev` | Run the API with `tsx` watch mode. |
+| `npm run dev:worker` | Run the queue worker with `tsx` watch mode. |
+| `npm run build` | Generate Prisma Client and compile TypeScript. |
+| `npm test` | Run the backend Vitest suite. |
+| `npm run prisma:generate` | Generate Prisma Client. |
+| `npm run prisma:migrate` | Apply local development migrations. |
+| `npm run start:all` | Apply production migrations and start API + worker. |
+| `npm run reindex` | Rebuild Elasticsearch from PostgreSQL. |
+| `npm run seed:senders` | Create up to three Ethereal senders for `SEED_USER_ID`. |
 
-| Method | Route | Description |
+Run frontend commands from `frontend/`:
+
+| Command | Purpose |
+| --- | --- |
+| `npm ci` | Install the locked frontend dependencies. |
+| `npm run dev` | Start Vite on port `5173`. |
+| `npm run build` | Type-check and create the production frontend bundle. |
+| `npm run preview` | Preview the production build locally. |
+
+## Local service addresses
+
+| Service | Address | Notes |
 | --- | --- | --- |
-| `GET` | `/api/auth/google` | Begin Google sign-in |
-| `GET` | `/api/auth/me` | Read the current session |
-| `POST` | `/api/auth/logout` | End the current session |
-| `POST` | `/api/emails/schedule` | Validate and schedule a recipient batch |
-| `GET` | `/api/emails?status=scheduled` or `?status=sent` | List email records |
-| `GET` | `/api/emails/search?q=...&status=...` | Search email records |
-| `GET` | `/api/senders` | List the current user’s senders |
-| `POST` | `/api/senders/ethereal` | Create a test sender |
-| `GET` | `/api/slack/connect` | Start optional Slack connection |
-| `GET` | `/api/slack/status` | Check Slack connection status |
-| `DELETE` | `/api/slack` | Disconnect Slack |
+| Dashboard | `http://localhost:5173` | Vite development server |
+| API | `http://localhost:4000` | Express API |
+| Health | `http://localhost:4000/health` | Liveness/readiness response |
+| Queue dashboard | `http://localhost:4000/admin/queues` | Bull Board, authenticated |
+| PostgreSQL | `localhost:5432` | Local database `reachinbox` |
+| Redis | `localhost:6379` | Queue, session, and rate-limit storage |
+| Elasticsearch | `http://localhost:9200` | Local search index |
 
-The scheduling request accepts `subject`, `body`, `recipients`, `startAt`, `delayBetweenMs`, and `hourlyLimit`. Recipients must be valid email addresses; duplicates are removed before scheduling. A maximum of 10,000 recipients is accepted per request.
+## Security and operations
 
-## Useful commands
+- Keep all `.env` files and credentials out of Git. The repository ignores local environment files and includes only `.env.example` templates.
+- Use unique production values for `SESSION_SECRET` and `SLACK_STATE_SECRET`; never use development defaults in a deployed environment.
+- Restrict access to PostgreSQL, Redis, and Elasticsearch. The supplied Compose Elasticsearch instance disables security for local use only.
+- Use a verified Brevo sender identity for `EMAIL_FROM`. Do not treat a Brevo API acceptance as proof of inbox delivery.
+- Monitor `Email.status` and `Email.error` in PostgreSQL for delivery outcomes; use Bull Board to inspect queue state.
+- `SENDING` records indicate a worker claimed the job. The current implementation does not automatically retry failed provider sends.
 
-Run these from `backend/` unless noted:
+## Tech stack
 
-```powershell
-npm run build       # Type-check and compile the API and worker
-npm test            # Run the backend test suite
-npm run reindex     # Rebuild the Elasticsearch index from PostgreSQL
-npm run seed:senders # Create three test senders for SEED_USER_ID
-```
-
-`seed:senders` requires `SEED_USER_ID` to identify an existing user. The frontend production build can be checked from `frontend/` with `npm run build`.
-
-## Project map
-
-```text
-.
-├── backend/
-│   ├── prisma/          # PostgreSQL schema
-│   ├── src/
-│   │   ├── queue/       # BullMQ queue and worker
-│   │   ├── routes/      # HTTP API and OAuth routes
-│   │   └── services/    # Scheduling, SMTP, search, and rate limits
-│   └── tests/           # Backend tests
-├── frontend/
-│   └── src/             # React dashboard
-└── docker-compose.yml   # Local PostgreSQL, Redis, and Elasticsearch
-```
-
-## Reliability notes and trade-offs
-
-- PostgreSQL is authoritative for scheduled messages. API and worker startup reconcile `SCHEDULED` rows into Redis, repairing a crash between database persistence and queue insertion.
-- Queue job IDs are stable and based on email IDs. The worker claims a message with a `SCHEDULED → SENDING` transition before SMTP, which prevents duplicate jobs from sending the same row twice.
-- SMTP cannot provide an idempotency guarantee at the exact moment a provider accepts a message. If a process stops during that acceptance/database-update boundary, the outcome can be ambiguous; `SENDING` records are not blindly retried.
-- Rate-limit counters use Redis atomic operations and UTC-hour windows. A message that exceeds its sender’s cap is moved to the next window, not dropped.
-- Campaigns with a common start time are inserted into PostgreSQL and Redis in batches of 500.
-- Express uses its in-memory session store in this development setup. Restarting the API means signing in again, but does not erase queued email state.
-
-## Before deploying
-
-This repository is configured for local development, not as-is production infrastructure. The Compose Elasticsearch service has security disabled, the session store is in memory, and Ethereal is for test messages only. Do not expose the local services publicly. A production deployment should use secured managed services, persistent session storage, HTTPS, and a real SMTP provider.
+| Layer | Technology |
+| --- | --- |
+| Frontend | React 18, TypeScript, Vite, Lucide, Papa Parse |
+| API | Node.js, Express, TypeScript, Zod |
+| Authentication | Passport Google OAuth 2.0, `express-session`, Redis session store |
+| Database | PostgreSQL, Prisma |
+| Queue and pacing | BullMQ, Redis, atomic Lua rate-limit script |
+| Production email | Brevo SMTP Email API over HTTPS |
+| Development email | Nodemailer + Ethereal test accounts |
+| Search | Elasticsearch with PostgreSQL fallback |
+| Notifications | Optional Slack incoming webhooks |
+| Hosting configuration | Railway backend, Vercel frontend |
