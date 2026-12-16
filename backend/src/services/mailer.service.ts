@@ -10,6 +10,38 @@ type SMTPError = Error & {
 };
 
 export async function sendEmail(sender: Sender, recipient: string, subject: string, body: string) {
+  if (env.NODE_ENV === 'production') {
+    const apiKey = process.env.EMAIL_API_KEY;
+    const from = process.env.EMAIL_FROM;
+    if (!apiKey) throw new Error('EMAIL_API_KEY is required for production email delivery');
+    if (!from) throw new Error('EMAIL_FROM is required for production email delivery');
+
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { email: from },
+        to: [{ email: recipient }],
+        subject,
+        textContent: body,
+      }),
+    });
+
+    if (!response.ok) {
+      const details = await response.text();
+      throw new Error(`Brevo email delivery failed: HTTP ${response.status}${details ? ` | ${details}` : ''}`);
+    }
+
+    return response.json();
+  }
+
+  if (env.NODE_ENV !== 'development') {
+    throw new Error(`Email delivery is not configured for NODE_ENV=${env.NODE_ENV}`);
+  }
+
   const transporter = nodemailer.createTransport({
     host: env.ETHEREAL_HOST,
     port: env.ETHEREAL_PORT,
