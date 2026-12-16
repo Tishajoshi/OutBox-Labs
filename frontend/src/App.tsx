@@ -23,6 +23,7 @@ function App() {
   const [senders, setSenders] = useState<{ id: string; email: string; name: string | null; active: boolean }[]>([]);
   const [slackConnected, setSlackConnected] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [addingSender, setAddingSender] = useState(false);
   const [query, setQuery] = useState('');
   const [composeOpen, setComposeOpen] = useState(false);
   const [toast, setToast] = useState('');
@@ -66,14 +67,24 @@ function App() {
   }, [emails, query]);
 
   async function createSender() {
+    if (addingSender) return;
     setError('');
+    setAddingSender(true);
     try {
-      await api.createSender();
+      const { sender } = await api.createSender();
       await loadDashboard();
-      setToast('Ethereal sender connected');
+      setToast(sender.alreadyConnected ? 'Sender already connected' : 'Sender connected');
       window.setTimeout(() => setToast(''), 3500);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to add sender');
+      if (reason instanceof Error && /P2002|Unique constraint failed/i.test(reason.message)) {
+        setToast('Sender already connected');
+        window.setTimeout(() => setToast(''), 3500);
+        await loadDashboard();
+      } else {
+        setError(reason instanceof Error ? reason.message : 'Unable to add sender');
+      }
+    } finally {
+      setAddingSender(false);
     }
   }
 
@@ -116,7 +127,7 @@ function App() {
         <section className="content-wrap">
           <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" />OUTBOUND</div><h1>{tab === 'scheduled' ? 'Scheduled emails' : 'Sent emails'}<span className="heading-count">{emails.length.toString().padStart(2, '0')}</span></h1><p>{tab === 'scheduled' ? 'A clear view of what’s queued and when it goes out.' : 'Every email delivered or attempted by your workspace.'}</p></div><button className="primary-button" onClick={() => setComposeOpen(true)}><Plus size={17} />Compose new email</button></div>
 
-          <section className="metrics-row" aria-label="Email summary"><div className="metric"><span className="metric-icon olive"><Clock3 size={16} /></span><span className="metric-label">IN THIS VIEW</span><strong>{emails.length}</strong><small>{tab === 'scheduled' ? 'queued emails' : 'delivery records'}</small></div><div className="metric"><span className="metric-icon coral"><Mail size={16} /></span><span className="metric-label">SENDERS</span><strong>{senders.length}</strong><small>{senders.length === 1 ? 'active sender' : 'active senders'}</small></div><div className="metric"><span className="metric-icon green"><Sparkles size={16} /></span><span className="metric-label">RATE CONTROL</span><strong>On</strong><small>hourly cap enabled</small></div><div className="sender-action"><div className="sender-copy"><strong>Sending accounts</strong><span>{senders.length ? senders.map((sender) => sender.email).join(', ') : 'Connect a test sender to start sending.'}</span></div><button className="icon-button" onClick={() => void createSender()} title="Add Ethereal sender"><Plus size={17} /></button></div></section>
+          <section className="metrics-row" aria-label="Email summary"><div className="metric"><span className="metric-icon olive"><Clock3 size={16} /></span><span className="metric-label">IN THIS VIEW</span><strong>{emails.length}</strong><small>{tab === 'scheduled' ? 'queued emails' : 'delivery records'}</small></div><div className="metric"><span className="metric-icon coral"><Mail size={16} /></span><span className="metric-label">SENDERS</span><strong>{senders.length}</strong><small>{senders.length === 1 ? 'active sender' : 'active senders'}</small></div><div className="metric"><span className="metric-icon green"><Sparkles size={16} /></span><span className="metric-label">RATE CONTROL</span><strong>On</strong><small>hourly cap enabled</small></div><div className="sender-action"><div className="sender-copy"><strong>Sending accounts</strong><span>{senders.length ? senders.map((sender) => sender.email).join(', ') : 'Connect a sender to start sending.'}</span></div><button className="icon-button" onClick={() => void createSender()} title={addingSender ? 'Connecting sender' : 'Add sender'} disabled={addingSender}>{addingSender ? <LoaderCircle className="spin" size={17} /> : <Plus size={17} />}</button></div></section>
 
           <div className="list-toolbar"><div className="view-tabs"><button className={tab === 'scheduled' ? 'selected' : ''} onClick={() => setTab('scheduled')}>Scheduled</button><button className={tab === 'sent' ? 'selected' : ''} onClick={() => setTab('sent')}>Sent</button></div><div className="table-actions"><label className="search-box"><Search size={16} /><input placeholder="Search recipients or subject" value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>⌘ K</kbd></label><button className="filter-button" title="Refresh" onClick={() => void loadDashboard()}><ArrowDownToLine size={16} /></button></div></div>
 

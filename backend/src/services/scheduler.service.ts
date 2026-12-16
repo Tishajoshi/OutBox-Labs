@@ -1,4 +1,4 @@
-import { Email, Sender } from '@prisma/client';
+import { Email, Prisma, Sender } from '@prisma/client';
 import { prisma } from '../config/db';
 import { emailQueue } from '../queue/emailQueue';
 import { indexEmails, indexEmail } from './search.service';
@@ -12,6 +12,16 @@ type ScheduleInput = {
   delayBetweenMs: number;
   hourlyLimit: number;
 };
+
+function senderResponse(sender: Sender, alreadyConnected: boolean) {
+  return {
+    id: sender.id,
+    email: sender.email,
+    name: sender.name,
+    maxPerHour: sender.maxPerHour,
+    alreadyConnected,
+  };
+}
 
 export async function scheduleEmails(userId: string, input: ScheduleInput) {
   const senders = await prisma.sender.findMany({ where: { userId, active: true }, orderBy: { createdAt: 'asc' } });
@@ -61,17 +71,71 @@ export async function scheduleEmails(userId: string, input: ScheduleInput) {
 }
 
 export async function createEtherealSender(userId: string, displayName?: string) {
-  const account = await import('nodemailer').then(({ default: nodemailer }) => nodemailer.createTestAccount());
-  const sender: Sender = await prisma.sender.create({
-    data: {
-      userId,
-      email: account.user,
-      name: displayName,
-      smtpUser: account.user,
-      smtpPass: account.pass,
-    },
+  const activeSender = await prisma.sender.findFirst({
+    where: { userId, active: true },
+    orderBy: { createdAt: 'asc' },
   });
-  return { id: sender.id, email: sender.email, name: sender.name, maxPerHour: sender.maxPerHour };
+  if (activeSender) return senderResponse(activeSender, true);
+
+  const productionEmail = env.NODE_ENV === 'production' ? process.env.EMAIL_FROM?.trim() : undefined;
+  if (env.NODE_ENV === 'production' && !productionEmail) {
+    throw new Error('EMAIL_FROM is required to configure a production sender');
+  }
+
+  if (productionEmail) {
+    const existingSender = await prisma.sender.findUnique({
+      where: { userId_email: { userId, email: productionEmail } },
+    });
+    if (existingSender) {
+      const sender = existingSender.active
+        ? existingSender
+        : await prisma.sender.update({ where: { id: existingSender.id }, data: { active: true } });
+      return senderResponse(sender, true);
+    }
+  }
+
+  let email: string;
+  let smtpUser = '';
+  let smtpPass = '';
+  if (productionEmail) {
+    email = productionEmail;
+  } else {
+    const account = await import('nodemailer').then(({ default: nodemailer }) => nodemailer.createTestAccount());
+    email = account.user;
+    smtpUser = account.user;
+    smtpPass = account.pass;
+  }
+
+  try {
+    const sender: Sender = await prisma.sender.create({
+      data: {
+        userId,
+        email,
+        name: displayName,
+        smtpUser,
+        smtpPass,
+        active: true,
+      },
+    });
+    return senderResponse(sender, false);
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
+      throw error;
+    }
+
+    const existingSender = await prisma.sender.findUnique({
+      where: { userId_email: { userId, email } },
+    }) ?? await prisma.sender.findFirst({
+      where: { userId, active: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!existingSender) throw error;
+
+    const sender = existingSender.active
+      ? existingSender
+      : await prisma.sender.update({ where: { id: existingSender.id }, data: { active: true } });
+    return senderResponse(sender, true);
+  }
 }
 
 export async function reconcileScheduledEmails() {
