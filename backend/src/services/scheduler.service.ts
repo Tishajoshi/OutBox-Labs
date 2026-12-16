@@ -1,4 +1,4 @@
-import { Email, Prisma, Sender } from '@prisma/client';
+import { Email, Sender } from '@prisma/client';
 import { prisma } from '../config/db';
 import { emailQueue } from '../queue/emailQueue';
 import { indexEmails, indexEmail } from './search.service';
@@ -21,6 +21,10 @@ function senderResponse(sender: Sender, alreadyConnected: boolean) {
     maxPerHour: sender.maxPerHour,
     alreadyConnected,
   };
+}
+
+function isUniqueConstraintError(error: unknown): error is { code: string } {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
 }
 
 export async function scheduleEmails(userId: string, input: ScheduleInput) {
@@ -119,9 +123,7 @@ export async function createEtherealSender(userId: string, displayName?: string)
     });
     return senderResponse(sender, false);
   } catch (error) {
-    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
-      throw error;
-    }
+    if (!isUniqueConstraintError(error)) throw error;
 
     const existingSender = await prisma.sender.findUnique({
       where: { userId_email: { userId, email } },
